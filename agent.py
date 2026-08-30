@@ -1,74 +1,349 @@
 """
 agent.py
-هذا هو الكود الحقيقي اللي بيشتغل على جهازك لما تحط مفتاح API الخاص فيك.
-هنا فيها "الحلقة الأساسية" (Agentic Loop) - قلب المشروع كله.
 
-عشان تشغّله على جهازك:
-    pip install anthropic
-    export ANTHROPIC_API_KEY="مفتاحك هنا"
-    python agent.py
+هذا الملف يحتوي على الحلقة الأساسية للـ AI Agent.
+
+هنا يحدث التواصل بين:
+
+المستخدم
+   ↓
+النموذج
+   ↓
+الأدوات
+   ↓
+قاعدة البيانات
+   ↓
+النموذج
+   ↓
+الإجابة النهائية
+
+النموذج هو الذي يقرر الأداة التي يحتاجها،
+لكن الكود هو الذي ينفذ الأداة فعليًا.
+
+نستخدم Groq API بدل Anthropic API.
 """
 
-import anthropic
+import json
+
+from groq import Groq
+from dotenv import load_dotenv
 from tools import TOOL_DEFINITIONS, TOOL_FUNCTIONS
 
-client = anthropic.Anthropic()  # يقرأ المفتاح تلقائيًا من ANTHROPIC_API_KEY
+
+# --------------------------------------------------
+# إنشاء عميل Groq
+# --------------------------------------------------
+#
+# Groq سيبحث تلقائيًا عن المتغير:
+#
+# GROQ_API_KEY
+#
+# لذلك لا نضع مفتاح API داخل الكود.
+#
+
+load_dotenv()
+client = Groq()
+
+
+# النموذج الذي سنستخدمه
+MODEL = "openai/gpt-oss-120b"
+
+
+# --------------------------------------------------
+# تعليمات الوكيل
+# --------------------------------------------------
+#
+# هذه هي التعليمات الأساسية التي تحدد
+# دور الـ AI وقواعد استخدامه للأدوات.
+#
+
+SYSTEM_PROMPT = """
+أنت Nour Ops Assistant، مساعد ذكي لمتجر إلكتروني.
+
+لديك إمكانية استخدام أدوات حقيقية للوصول إلى بيانات المتجر.
+
+القواعد:
+
+1. استخدم الأدوات عندما تحتاج إلى بيانات حقيقية من النظام.
+
+2. لا تخترع معلومات غير موجودة في نتائج الأدوات.
+
+3. إذا كان السؤال عن طلب، استخدم أداة get_order_status.
+
+4. إذا كان السؤال عن مخزون أو سعر منتج،
+   استخدم أداة check_inventory.
+
+5. يمكنك استخدام أكثر من أداة في نفس المهمة
+   إذا احتجت لذلك.
+
+6. بعد الحصول على نتائج الأدوات،
+   حلل النتائج وأجب المستخدم بالعربية.
+
+7. إذا لم تجد البيانات المطلوبة،
+   أخبر المستخدم بوضوح.
+
+8. لا تخبر المستخدم بالتفاصيل التقنية
+   الخاصة باستدعاء الأدوات إلا إذا سأل عنها.
+"""
 
 
 def run_agent_loop(user_message: str) -> str:
     """
-    هذي الدالة هي القلب. تستقبل رسالة المستخدم، وتستمر تحاور النموذج
-    وتنفذ أي أدوات يطلبها، لين يوصل لرد نهائي (نص عادي بدون طلب أداة).
+    تشغيل الحلقة الأساسية للـ AI Agent.
+
+    النموذج يمكن أن:
+
+    1. يجيب مباشرة.
+    أو:
+    2. يطلب استخدام أداة.
+    3. البرنامج ينفذ الأداة.
+    4. يعيد النتيجة للنموذج.
+    5. النموذج يقرر الخطوة التالية.
+
+    ويمكن أن تتكرر هذه العملية أكثر من مرة.
     """
-    messages = [{"role": "user", "content": user_message}]
+
+    # --------------------------------------------------
+    # بداية المحادثة
+    # --------------------------------------------------
+
+    messages = [
+
+        {
+            "role": "system",
+            "content": SYSTEM_PROMPT
+        },
+
+        {
+            "role": "user",
+            "content": user_message
+        }
+    ]
+
+
+    # --------------------------------------------------
+    # Agentic Loop
+    # --------------------------------------------------
+    #
+    # نستمر هنا حتى يقرر النموذج أنه انتهى
+    # ولا يحتاج إلى أي أداة أخرى.
+    #
 
     while True:
-        # 1. نرسل المحادثة كاملة + قائمة الأدوات المتاحة للنموذج
-        response = client.messages.create(
-            model="claude-sonnet-4-5",
-            max_tokens=1024,
-            tools=TOOL_DEFINITIONS,
+
+        # --------------------------------------------------
+        # إرسال الرسالة والأدوات إلى النموذج
+        # --------------------------------------------------
+
+        response = client.chat.completions.create(
+
+            model=MODEL,
+
             messages=messages,
+
+            tools=TOOL_DEFINITIONS,
+
+            # auto تعني:
+            # اترك للنموذج قرار استخدام الأداة من عدمه.
+            tool_choice="auto",
+
+            # درجة منخفضة تجعل الرد أكثر ثباتًا.
+            temperature=0.2,
+
+            max_completion_tokens=2048,
         )
 
-        # نضيف رد النموذج للمحادثة (سواء كان نص أو طلب أداة)
-        messages.append({"role": "assistant", "content": response.content})
 
-        # 2. نتحقق: هل النموذج يبي يستخدم أداة، أو عطانا رد نهائي؟
-        if response.stop_reason == "tool_use":
-            tool_results = []
+        # الحصول على رسالة النموذج
+        message = response.choices[0].message
 
-            for block in response.content:
-                if block.type == "tool_use":
-                    tool_name = block.name
-                    tool_input = block.input
 
-                    print(f"   [النموذج طلب استدعاء: {tool_name}({tool_input})]")
+        # --------------------------------------------------
+        # إضافة رد النموذج إلى سجل المحادثة
+        # --------------------------------------------------
+        #
+        # إذا كان الرد يحتوي على tool_calls
+        # يجب حفظها أيضًا حتى يعرف النموذج
+        # ماذا طلب في الخطوة السابقة.
+        #
 
-                    # 3. ننفذ الأداة الحقيقية فعليًا (هذا الجزء نحن اللي نتحكم فيه)
-                    function_to_call = TOOL_FUNCTIONS[tool_name]
-                    result = function_to_call(**tool_input)
+        assistant_message = {
 
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": str(result),
-                    })
+            "role": "assistant",
 
-            # 4. نرجع نتيجة الأداة للنموذج عشان يكمل تفكيره
-            messages.append({"role": "user", "content": tool_results})
-            continue  # نرجع لأول الحلقة، ممكن يطلب أداة ثانية
+            "content": message.content or ""
+        }
 
-        else:
-            # النموذج خلص وعطانا رد نهائي نصي
-            final_text = "".join(
-                block.text for block in response.content if block.type == "text"
+
+        if message.tool_calls:
+
+            assistant_message["tool_calls"] = [
+
+                {
+                    "id": tool_call.id,
+
+                    "type": "function",
+
+                    "function": {
+                        "name": tool_call.function.name,
+
+                        "arguments": tool_call.function.arguments,
+                    }
+                }
+
+                for tool_call in message.tool_calls
+            ]
+
+
+        messages.append(assistant_message)
+
+
+        # --------------------------------------------------
+        # هل النموذج طلب أدوات؟
+        # --------------------------------------------------
+        #
+        # إذا لم يطلب أي أداة،
+        # فهذا يعني أنه وصل إلى الإجابة النهائية.
+        #
+
+        if not message.tool_calls:
+
+            return message.content or ""
+
+
+        # --------------------------------------------------
+        # تنفيذ الأدوات التي طلبها النموذج
+        # --------------------------------------------------
+
+        for tool_call in message.tool_calls:
+
+            # اسم الأداة التي اختارها النموذج
+            tool_name = tool_call.function.name
+
+
+            # --------------------------------------------------
+            # تحويل Arguments من JSON إلى Dictionary
+            # --------------------------------------------------
+
+            try:
+
+                tool_arguments = json.loads(
+                    tool_call.function.arguments
+                )
+
+            except json.JSONDecodeError:
+
+                result = {
+                    "error": "تعذر قراءة بيانات الأداة."
+                }
+
+                messages.append(
+                    {
+                        "role": "tool",
+
+                        "tool_call_id": tool_call.id,
+
+                        "content": json.dumps(
+                            result,
+                            ensure_ascii=False
+                        )
+                    }
+                )
+
+                continue
+
+
+            # إظهار الأداة التي اختارها النموذج
+            print(
+                f"\n[Agent] يستخدم الأداة: {tool_name}"
             )
-            return final_text
 
+            print(
+                f"[Agent] المعطيات: {tool_arguments}"
+            )
+
+
+            # --------------------------------------------------
+            # العثور على الدالة الحقيقية
+            # --------------------------------------------------
+            #
+            # النموذج أعطانا اسمًا فقط.
+            #
+            # TOOL_FUNCTIONS يحول الاسم
+            # إلى الدالة الحقيقية.
+            #
+
+            function_to_call = TOOL_FUNCTIONS.get(
+                tool_name
+            )
+
+
+            # إذا كانت الأداة غير موجودة
+            if function_to_call is None:
+
+                result = {
+                    "error": f"الأداة {tool_name} غير موجودة."
+                }
+
+
+            else:
+
+                # --------------------------------------------------
+                # تنفيذ الدالة الحقيقية
+                # --------------------------------------------------
+
+                try:
+
+                    result = function_to_call(
+                        **tool_arguments
+                    )
+
+                except Exception as error:
+
+                    result = {
+                        "error": str(error)
+                    }
+
+
+            # إظهار نتيجة الأداة
+            print(
+                f"[Agent] نتيجة الأداة: {result}"
+            )
+
+
+            # --------------------------------------------------
+            # إرسال نتيجة الأداة إلى النموذج
+            # --------------------------------------------------
+            #
+            # الآن النموذج يعرف نتيجة العملية
+            # ويمكنه اتخاذ قرار جديد.
+            #
+
+            messages.append(
+
+                {
+                    "role": "tool",
+
+                    "tool_call_id": tool_call.id,
+
+                    "content": json.dumps(
+                        result,
+                        ensure_ascii=False
+                    )
+                }
+            )
+
+
+# --------------------------------------------------
+# اختبار agent.py مباشرة
+# --------------------------------------------------
 
 if __name__ == "__main__":
+
     question = "وين طلبيتي رقم 4521؟"
+
     print(f"العميل: {question}")
+
     answer = run_agent_loop(question)
-    print(f"النظام: {answer}")
+
+    print(f"\nالنظام: {answer}")
