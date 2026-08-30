@@ -86,7 +86,6 @@ SYSTEM_PROMPT = """
    الخاصة باستدعاء الأدوات إلا إذا سأل عنها.
 """
 
-
 def run_agent_loop(user_message: str) -> str:
     """
     تشغيل الحلقة الأساسية للـ AI Agent.
