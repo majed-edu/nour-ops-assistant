@@ -55,6 +55,33 @@ def get_order_status(order_id: str) -> dict:
 
 
 # ============================================================
+# Tool 3: تنفيذ استعلام SQL
+# ============================================================
+def execute_sql(query: str) -> list:
+    """
+    تنفذ استعلام SQL على قاعدة البيانات
+    وترجع النتائج على شكل قائمة.
+
+    هذه الدالة هي التي تتعامل فعليًا مع قاعدة البيانات.
+    النموذج لا يتصل بقاعدة البيانات بنفسه.
+    """
+
+    conn = sqlite3.connect(DB_PATH)
+
+    # نستخدم Row حتى نستطيع التعامل مع أسماء الأعمدة
+    conn.row_factory = sqlite3.Row
+
+    cursor = conn.execute(query)
+
+    # نحول كل صف إلى Dictionary ليسهل على النموذج فهم النتيجة
+    rows = [dict(row) for row in cursor.fetchall()]
+
+    conn.close()
+
+    return rows
+
+
+# ============================================================
 # Tool 2: معرفة مخزون منتج
 # ============================================================
 
@@ -139,9 +166,35 @@ TOOL_DEFINITIONS = [
                 "required": ["product_name"]
             }
         }
+    },
+
+    {
+        "type": "function",
+        "function": {
+            "name": "execute_sql",
+            "description": (
+                "تنفذ استعلام SELECT للقراءة فقط "
+                "من قاعدة بيانات المتجر وترجع النتائج."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": (
+                            "استعلام SQL من نوع SELECT فقط. "
+                            "لا تستخدم INSERT أو UPDATE أو DELETE أو DROP."
+                        )
+                    }
+                },
+                "required": ["query"]
+            }
+        }
     }
 
 ]
+
+
 
 # ============================================================
 # ربط اسم الـ Tool بالدالة الحقيقية
@@ -152,6 +205,8 @@ TOOL_FUNCTIONS = {
     "get_order_status": get_order_status,
 
     "check_inventory": check_inventory,
+
+    "execute_sql": execute_sql,
 
 }
 
@@ -168,5 +223,5 @@ if __name__ == "__main__":
     print("\nاختبار المخزون:")
     print(check_inventory("iPad"))
 
-    print("\nاختبار منتج غير موجود:")
-    print(check_inventory("Samsung TV"))
+    print("\nاختبار استعلام SQL:")
+    print(execute_sql("SELECT * FROM products LIMIT 5"))
