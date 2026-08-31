@@ -1,28 +1,43 @@
 """
 tools.py
 
-هذا الملف يحتوي على الأدوات الحقيقية التي يستطيع الـ AI طلب استخدامها.
+هذا الملف يحتوي على الأدوات التي يستطيع الـ AI طلب استخدامها.
 
-كل Tool هنا عبارة عن دالة Python حقيقية تنفذ عملية فعلية
-على قاعدة البيانات أو على النظام.
+الأدوات الحالية:
 
-الـ AI لا ينفذ هذه الدوال بنفسه.
-هو فقط يقرر أي Tool يحتاجها، وagent.py هو الذي ينفذها.
+1. get_order_status
+   لمعرفة حالة طلب معين.
+
+2. check_inventory
+   لمعرفة سعر ومخزون منتج معين.
+
+3. execute_sql
+   لتنفيذ استعلامات SELECT على قاعدة البيانات.
+
+4. analyze_inventory
+   لتحليل بيانات المخزون باستخدام Python.
 """
 
+
 import sqlite3
+
+from analytics import analyze_inventory
+
+
+# ============================================================
+# إعدادات قاعدة البيانات
+# ============================================================
 
 DB_PATH = "store.db"
 
 
 # ============================================================
-# Tool 1: معرفة حالة الطلب
+# Tool 1: حالة الطلب
 # ============================================================
 
 def get_order_status(order_id: str) -> dict:
     """
-    تبحث عن طلب معين في قاعدة البيانات
-    وترجع معلوماته.
+    ترجع معلومات طلب معين من قاعدة البيانات.
     """
 
     conn = sqlite3.connect(DB_PATH)
@@ -33,14 +48,13 @@ def get_order_status(order_id: str) -> dict:
         FROM orders
         WHERE id = ?
         """,
-        (order_id,)
+        (order_id,),
     )
 
     row = cursor.fetchone()
 
     conn.close()
 
-    # إذا لم نجد الطلب
     if row is None:
         return {
             "error": f"لا يوجد طلب برقم {order_id}"
@@ -55,40 +69,12 @@ def get_order_status(order_id: str) -> dict:
 
 
 # ============================================================
-# Tool 3: تنفيذ استعلام SQL
-# ============================================================
-def execute_sql(query: str) -> list:
-    """
-    تنفذ استعلام SQL على قاعدة البيانات
-    وترجع النتائج على شكل قائمة.
-
-    هذه الدالة هي التي تتعامل فعليًا مع قاعدة البيانات.
-    النموذج لا يتصل بقاعدة البيانات بنفسه.
-    """
-
-    conn = sqlite3.connect(DB_PATH)
-
-    # نستخدم Row حتى نستطيع التعامل مع أسماء الأعمدة
-    conn.row_factory = sqlite3.Row
-
-    cursor = conn.execute(query)
-
-    # نحول كل صف إلى Dictionary ليسهل على النموذج فهم النتيجة
-    rows = [dict(row) for row in cursor.fetchall()]
-
-    conn.close()
-
-    return rows
-
-
-# ============================================================
-# Tool 2: معرفة مخزون منتج
+# Tool 2: معلومات المنتج والمخزون
 # ============================================================
 
 def check_inventory(product_name: str) -> dict:
     """
-    تبحث عن منتج معين في جدول products
-    وترجع السعر والكمية الموجودة في المخزون.
+    تبحث عن منتج معين وترجع سعره وكمية المخزون.
     """
 
     conn = sqlite3.connect(DB_PATH)
@@ -99,17 +85,16 @@ def check_inventory(product_name: str) -> dict:
         FROM products
         WHERE name = ?
         """,
-        (product_name,)
+        (product_name,),
     )
 
     row = cursor.fetchone()
 
     conn.close()
 
-    # إذا لم نجد المنتج
     if row is None:
         return {
-            "error": f"لا يوجد منتج باسم {product_name}"
+            "error": f"المنتج غير موجود: {product_name}"
         }
 
     return {
@@ -120,7 +105,77 @@ def check_inventory(product_name: str) -> dict:
 
 
 # ============================================================
-# تعريف الأدوات التي نرسلها إلى النموذج
+# Tool 3: تنفيذ SQL
+# ============================================================
+
+def execute_sql(query: str) -> list | dict:
+    """
+    تنفذ استعلام SELECT فقط على قاعدة البيانات.
+
+    هذه الأداة تسمح للـ AI بطرح أسئلة أكثر مرونة
+    على قاعدة البيانات.
+    """
+
+    # حماية أساسية:
+    # نسمح فقط باستعلامات SELECT.
+    if not query.strip().lower().startswith("select"):
+        return {
+            "error": "يسمح فقط باستخدام SELECT."
+        }
+
+    try:
+        conn = sqlite3.connect(DB_PATH)
+
+        # جعل النتائج ترجع على شكل dictionaries
+        conn.row_factory = sqlite3.Row
+
+        cursor = conn.execute(query)
+
+        rows = cursor.fetchall()
+
+        conn.close()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    except Exception as error:
+
+        return {
+            "error": str(error)
+        }
+
+
+# ============================================================
+# Tool 4: تحليل المخزون
+# ============================================================
+
+def analyze_inventory_tool() -> dict:
+    """
+    تجلب جميع المنتجات من قاعدة البيانات،
+    ثم ترسلها إلى analytics.py لتحليل المخزون.
+
+    لا تستقبل أي arguments.
+    """
+
+    products = execute_sql(
+        """
+        SELECT name, stock
+        FROM products
+        """
+    )
+
+    # إذا حدث خطأ أثناء جلب البيانات
+    if isinstance(products, dict) and "error" in products:
+        return products
+
+    # إرسال البيانات الحقيقية إلى analytics.py
+    return analyze_inventory(products)
+
+
+# ============================================================
+# تعريف الأدوات التي نرسلها إلى الـ AI
 # ============================================================
 
 TOOL_DEFINITIONS = [
@@ -130,21 +185,20 @@ TOOL_DEFINITIONS = [
         "function": {
             "name": "get_order_status",
             "description": (
-                "يرجع حالة الطلب، اسم العميل، "
-                "تاريخ التسليم المتوقع، والفرع "
-                "بناءً على رقم الطلب."
+                "يرجع حالة الطلب واسم العميل "
+                "وتاريخ التسليم المتوقع والفرع."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "order_id": {
                         "type": "string",
-                        "description": "رقم الطلب المطلوب الاستعلام عنه"
+                        "description": "رقم الطلب."
                     }
                 },
-                "required": ["order_id"]
-            }
-        }
+                "required": ["order_id"],
+            },
+        },
     },
 
     {
@@ -152,20 +206,19 @@ TOOL_DEFINITIONS = [
         "function": {
             "name": "check_inventory",
             "description": (
-                "يبحث عن منتج ويعيد اسمه وسعره "
-                "وكمية المخزون الحالية."
+                "يرجع سعر ومخزون منتج معين."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "product_name": {
                         "type": "string",
-                        "description": "اسم المنتج المطلوب معرفة مخزونه"
+                        "description": "اسم المنتج."
                     }
                 },
-                "required": ["product_name"]
-            }
-        }
+                "required": ["product_name"],
+            },
+        },
     },
 
     {
@@ -173,8 +226,8 @@ TOOL_DEFINITIONS = [
         "function": {
             "name": "execute_sql",
             "description": (
-                "تنفذ استعلام SELECT للقراءة فقط "
-                "من قاعدة بيانات المتجر وترجع النتائج."
+                "تنفيذ استعلام SELECT على قاعدة بيانات المتجر "
+                "للحصول على بيانات حقيقية."
             ),
             "parameters": {
                 "type": "object",
@@ -182,22 +235,37 @@ TOOL_DEFINITIONS = [
                     "query": {
                         "type": "string",
                         "description": (
-                            "استعلام SQL من نوع SELECT فقط. "
-                            "لا تستخدم INSERT أو UPDATE أو DELETE أو DROP."
-                        )
+                            "استعلام SQL من نوع SELECT فقط."
+                        ),
                     }
                 },
-                "required": ["query"]
-            }
-        }
-    }
+                "required": ["query"],
+            },
+        },
+    },
 
+    {
+    "type": "function",
+    "function": {
+        "name": "analyze_inventory",
+        "description": (
+            "يحلل مخزون جميع المنتجات الموجودة في قاعدة البيانات. "
+            "يرجع جميع المنتجات، إجمالي عدد المنتجات، "
+            "والمنتجات التي مخزونها أقل من 10. "
+            "لا تحتاج هذه الأداة إلى أي معاملات."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+   },
 ]
 
 
-
 # ============================================================
-# ربط اسم الـ Tool بالدالة الحقيقية
+# ربط أسماء الأدوات بالدوال الحقيقية
 # ============================================================
 
 TOOL_FUNCTIONS = {
@@ -208,20 +276,28 @@ TOOL_FUNCTIONS = {
 
     "execute_sql": execute_sql,
 
+    "analyze_inventory": analyze_inventory_tool,
 }
 
 
 # ============================================================
-# اختبار الأدوات مباشرة
+# اختبار الأدوات
 # ============================================================
 
 if __name__ == "__main__":
 
-    print("اختبار حالة الطلب:")
+    print("اختبار get_order_status:")
     print(get_order_status("4521"))
 
-    print("\nاختبار المخزون:")
+    print("\nاختبار check_inventory:")
     print(check_inventory("iPad"))
 
-    print("\nاختبار استعلام SQL:")
-    print(execute_sql("SELECT * FROM products LIMIT 5"))
+    print("\nاختبار execute_sql:")
+    print(
+        execute_sql(
+            "SELECT name, stock FROM products"
+        )
+    )
+
+    print("\nاختبار analyze_inventory:")
+    print(analyze_inventory_tool())
