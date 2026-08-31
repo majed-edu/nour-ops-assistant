@@ -16,6 +16,12 @@ tools.py
 
 4. analyze_inventory
    لتحليل بيانات المخزون باستخدام Python.
+
+ملاحظة أمان:
+كل الاتصالات بقاعدة البيانات هنا تُفتح بوضع "قراءة فقط" (read-only)
+على مستوى نظام التشغيل نفسه، كطبقة حماية إضافية بجانب فحص SELECT
+النصي الموجود بـ execute_sql. حتى لو النموذج حاول ينفذ أمر تعديل
+بأي طريقة، النظام نفسه يرفضه قبل ما يوصل لملف قاعدة البيانات.
 """
 
 
@@ -31,6 +37,15 @@ from analytics import analyze_inventory
 DB_PATH = "store.db"
 
 
+def get_readonly_connection():
+    """
+    تفتح اتصال بقاعدة البيانات بوضع قراءة فقط.
+    أي محاولة تعديل (INSERT/UPDATE/DELETE) بترفض من نظام
+    التشغيل نفسه، مو بس من فحص النص بـ execute_sql.
+    """
+    return sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+
+
 # ============================================================
 # Tool 1: حالة الطلب
 # ============================================================
@@ -40,7 +55,7 @@ def get_order_status(order_id: str) -> dict:
     ترجع معلومات طلب معين من قاعدة البيانات.
     """
 
-    conn = sqlite3.connect(DB_PATH)
+    conn = get_readonly_connection()
 
     cursor = conn.execute(
         """
@@ -52,7 +67,6 @@ def get_order_status(order_id: str) -> dict:
     )
 
     row = cursor.fetchone()
-
     conn.close()
 
     if row is None:
@@ -77,7 +91,7 @@ def check_inventory(product_name: str) -> dict:
     تبحث عن منتج معين وترجع سعره وكمية المخزون.
     """
 
-    conn = sqlite3.connect(DB_PATH)
+    conn = get_readonly_connection()
 
     cursor = conn.execute(
         """
@@ -89,7 +103,6 @@ def check_inventory(product_name: str) -> dict:
     )
 
     row = cursor.fetchone()
-
     conn.close()
 
     if row is None:
@@ -114,34 +127,29 @@ def execute_sql(query: str) -> list | dict:
 
     هذه الأداة تسمح للـ AI بطرح أسئلة أكثر مرونة
     على قاعدة البيانات.
+
+    طبقتا حماية:
+    1. فحص نصي: لازم يبدأ بـ SELECT.
+    2. اتصال read-only فعلي على مستوى نظام التشغيل.
     """
 
-    # حماية أساسية:
-    # نسمح فقط باستعلامات SELECT.
+    # حماية أساسية (طبقة 1): نسمح فقط باستعلامات SELECT
     if not query.strip().lower().startswith("select"):
         return {
             "error": "يسمح فقط باستخدام SELECT."
         }
 
     try:
-        conn = sqlite3.connect(DB_PATH)
-
-        # جعل النتائج ترجع على شكل dictionaries
+        conn = get_readonly_connection()
         conn.row_factory = sqlite3.Row
 
         cursor = conn.execute(query)
-
         rows = cursor.fetchall()
-
         conn.close()
 
-        return [
-            dict(row)
-            for row in rows
-        ]
+        return [dict(row) for row in rows]
 
     except Exception as error:
-
         return {
             "error": str(error)
         }
@@ -166,11 +174,9 @@ def analyze_inventory_tool() -> dict:
         """
     )
 
-    # إذا حدث خطأ أثناء جلب البيانات
     if isinstance(products, dict) and "error" in products:
         return products
 
-    # إرسال البيانات الحقيقية إلى analytics.py
     return analyze_inventory(products)
 
 
@@ -245,22 +251,22 @@ TOOL_DEFINITIONS = [
     },
 
     {
-    "type": "function",
-    "function": {
-        "name": "analyze_inventory",
-        "description": (
-            "يحلل مخزون جميع المنتجات الموجودة في قاعدة البيانات. "
-            "يرجع جميع المنتجات، إجمالي عدد المنتجات، "
-            "والمنتجات التي مخزونها أقل من 10. "
-            "لا تحتاج هذه الأداة إلى أي معاملات."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
+        "type": "function",
+        "function": {
+            "name": "analyze_inventory",
+            "description": (
+                "يحلل مخزون جميع المنتجات الموجودة في قاعدة البيانات. "
+                "يرجع جميع المنتجات، إجمالي عدد المنتجات، "
+                "والمنتجات التي مخزونها أقل من 10. "
+                "لا تحتاج هذه الأداة إلى أي معاملات."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
         },
     },
-   },
 ]
 
 
@@ -269,13 +275,9 @@ TOOL_DEFINITIONS = [
 # ============================================================
 
 TOOL_FUNCTIONS = {
-
     "get_order_status": get_order_status,
-
     "check_inventory": check_inventory,
-
     "execute_sql": execute_sql,
-
     "analyze_inventory": analyze_inventory_tool,
 }
 
@@ -293,11 +295,7 @@ if __name__ == "__main__":
     print(check_inventory("iPad"))
 
     print("\nاختبار execute_sql:")
-    print(
-        execute_sql(
-            "SELECT name, stock FROM products"
-        )
-    )
+    print(execute_sql("SELECT name, stock FROM products"))
 
     print("\nاختبار analyze_inventory:")
     print(analyze_inventory_tool())
