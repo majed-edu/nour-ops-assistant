@@ -337,6 +337,192 @@ def analyze_inventory() -> dict:
 
 
 # ============================================================
+# Tool: تحديث حالة الطلب
+# ============================================================
+
+@mcp.tool()
+def update_order_status(
+    order_id: str,
+    new_status: str
+) -> dict:
+
+    logging.info(
+        f"Tool=update_order_status | "
+        f"order_id={order_id} | "
+        f"new_status={new_status}"
+    )
+
+    allowed_statuses = [
+        "جديد",
+        "قيد التجهيز",
+        "في الطريق",
+        "تم التسليم",
+        "ملغي",
+    ]
+
+    if new_status not in allowed_statuses:
+
+        return {
+            "error": (
+                f"حالة الطلب غير مسموحة: {new_status}"
+            )
+        }
+
+    conn = get_connection()
+
+    try:
+
+        cursor = conn.execute(
+            """
+            SELECT id, status
+            FROM orders
+            WHERE id = ?
+            """,
+            (order_id,),
+        )
+
+        row = cursor.fetchone()
+
+        if row is None:
+
+            return {
+                "error": f"لا يوجد طلب برقم {order_id}"
+            }
+
+        old_status = row["status"]
+
+        conn.execute(
+            """
+            UPDATE orders
+            SET status = ?
+            WHERE id = ?
+            """,
+            (new_status, order_id),
+        )
+
+        conn.commit()
+
+        result = {
+            "order_id": order_id,
+            "old_status": old_status,
+            "new_status": new_status,
+            "updated": True,
+        }
+
+        logging.info(
+            f"Result=update_order_status | "
+            f"result={result}"
+        )
+
+        return result
+
+    except Exception as error:
+
+        conn.rollback()
+
+        logging.error(
+            f"Update order error={error}"
+        )
+
+        return {
+            "error": str(error)
+        }
+
+    finally:
+
+        conn.close()
+
+
+# ============================================================
+# Tool: تحديث المخزون
+# ============================================================
+
+@mcp.tool()
+def update_inventory(
+    product_name: str,
+    quantity: int
+) -> dict:
+
+    logging.info(
+        f"Tool=update_inventory | "
+        f"product={product_name} | "
+        f"quantity={quantity}"
+    )
+
+    if quantity <= 0:
+
+        return {
+            "error": "الكمية يجب أن تكون أكبر من صفر."
+        }
+
+    conn = get_connection()
+
+    try:
+
+        cursor = conn.execute(
+            """
+            SELECT name, stock
+            FROM products
+            WHERE name = ?
+            """,
+            (product_name,),
+        )
+
+        row = cursor.fetchone()
+
+        if row is None:
+
+            return {
+                "error": f"المنتج غير موجود: {product_name}"
+            }
+
+        old_stock = row["stock"]
+
+        new_stock = old_stock + quantity
+
+        conn.execute(
+            """
+            UPDATE products
+            SET stock = ?
+            WHERE name = ?
+            """,
+            (new_stock, product_name),
+        )
+
+        conn.commit()
+
+        result = {
+            "product_name": product_name,
+            "old_stock": old_stock,
+            "added_quantity": quantity,
+            "new_stock": new_stock,
+            "updated": True,
+        }
+
+        logging.info(
+            f"Result=update_inventory | "
+            f"result={result}"
+        )
+
+        return result
+
+    except Exception as error:
+
+        conn.rollback()
+
+        logging.error(
+            f"Update inventory error={error}"
+        )
+
+        return {
+            "error": str(error)
+        }
+
+    finally:
+
+        conn.close()
+
+# ============================================================
 # تشغيل MCP Server
 # ============================================================
 
