@@ -1,0 +1,2 @@
+2026-09-01 03:58:12,837 | ACTION=UPDATE_INVENTORY | DETAILS={"product_name": "iPad", "old_stock": 13, "added_quantity": 10, "new_stock": 23, "updated": true}
+2026-09-01 04:13:08,193 | ACTION=UPDATE_INVENTORY | DETAILS={"product_name": "iPad", "old_stock": 23, "added_quantity": 10, "new_stock": 33, "updated": true}

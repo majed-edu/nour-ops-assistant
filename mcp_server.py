@@ -1,15 +1,3 @@
-"""
-mcp_server.py
-
-MCP Server لمشروع Nour Ops Assistant.
-
-الأدوات:
-- get_order_status
-- check_inventory
-- execute_sql
-- analyze_inventory
-"""
-
 import json
 import logging
 import sqlite3
@@ -17,440 +5,203 @@ import sqlite3
 from mcp.server.mcpserver import MCPServer
 
 
-# ============================================================
-# إعداد Logging
-# ============================================================
+DB_PATH = "store.db"
+AUDIT_LOG = "audit.log"
+
 
 logging.basicConfig(
-    filename="agent.log",
+    filename=AUDIT_LOG,
     level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s",
+    format="%(asctime)s | %(message)s",
 )
 
 
-# ============================================================
-# MCP Server
-# ============================================================
+mcp = MCPServer(
+    name="Nour Ops Assistant"
+)
 
-mcp = MCPServer("Nour Ops Assistant")
-
-DB_PATH = "store.db"
-
-
-# ============================================================
-# Database Helper
-# ============================================================
 
 def get_connection():
-
     conn = sqlite3.connect(DB_PATH)
-
     conn.row_factory = sqlite3.Row
-
     return conn
 
 
+def audit(action, details):
+    logging.info(
+        "ACTION=%s | DETAILS=%s",
+        action,
+        json.dumps(details, ensure_ascii=False),
+    )
+
+
 # ============================================================
-# Tool: حالة الطلب
+# READ TOOLS
 # ============================================================
 
 @mcp.tool()
 def get_order_status(order_id: str) -> dict:
 
-    logging.info(
-        f"Tool=get_order_status | order_id={order_id}"
-    )
-
     conn = get_connection()
 
     try:
-
-        cursor = conn.execute(
+        row = conn.execute(
             """
-            SELECT customer_name,
-                   status,
-                   delivery_date,
-                   branch
+            SELECT customer_name, status, delivery_date, branch
             FROM orders
             WHERE id = ?
             """,
             (order_id,),
-        )
-
-        row = cursor.fetchone()
+        ).fetchone()
 
         if row is None:
-
             return {
                 "error": f"لا يوجد طلب برقم {order_id}"
             }
 
-        result = {
-            "customer_name": row["customer_name"],
-            "status": row["status"],
-            "delivery_date": row["delivery_date"],
-            "branch": row["branch"],
-        }
-
-        logging.info(
-            f"Result=get_order_status | result={result}"
-        )
-
-        return result
+        return dict(row)
 
     finally:
-
         conn.close()
 
-
-# ============================================================
-# Tool: فحص المخزون
-# ============================================================
 
 @mcp.tool()
 def check_inventory(product_name: str) -> dict:
 
-    logging.info(
-        f"Tool=check_inventory | product={product_name}"
-    )
-
     conn = get_connection()
 
     try:
-
-        cursor = conn.execute(
+        row = conn.execute(
             """
-            SELECT name,
-                   price,
-                   stock
+            SELECT name, price, stock
             FROM products
             WHERE name = ?
             """,
             (product_name,),
-        )
-
-        row = cursor.fetchone()
+        ).fetchone()
 
         if row is None:
-
             return {
                 "error": f"المنتج غير موجود: {product_name}"
             }
 
-        result = {
+        return {
             "product_name": row["name"],
             "price": row["price"],
             "stock": row["stock"],
         }
 
-        logging.info(
-            f"Result=check_inventory | result={result}"
-        )
-
-        return result
-
     finally:
-
         conn.close()
 
 
-# ============================================================
-# Tool: SQL Read Only
-# ============================================================
-
 @mcp.tool()
-def execute_sql(query: str) -> list | dict:
+def execute_sql(query: str):
 
-    logging.info(
-        f"Tool=execute_sql | query={query}"
-    )
+    query_clean = query.strip().upper()
 
-    query = query.strip()
-
-    clean_query = query.rstrip(";").strip()
-
-    # --------------------------------------------------------
-    # يجب أن يبدأ بـ SELECT
-    # --------------------------------------------------------
-
-    if not clean_query.lower().startswith("select "):
-
+    if not query_clean.startswith("SELECT"):
         return {
-            "error": "مسموح فقط باستعلامات SELECT."
+            "error": "execute_sql يسمح باستخدام SELECT فقط."
         }
 
-    # --------------------------------------------------------
-    # منع أكثر من Query
-    # --------------------------------------------------------
-
-    if ";" in clean_query:
-
-        return {
-            "error": "مسموح بتنفيذ استعلام SQL واحد فقط."
-        }
-
-    # --------------------------------------------------------
-    # كلمات ممنوعة
-    # --------------------------------------------------------
-
-    forbidden_keywords = [
-        "insert",
-        "update",
-        "delete",
-        "drop",
-        "alter",
-        "create",
-        "replace",
-        "truncate",
-        "attach",
-        "detach",
-        "pragma",
+    forbidden = [
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "DROP",
+        "ALTER",
+        "CREATE",
+        "REPLACE",
+        "TRUNCATE",
     ]
 
-    query_lower = clean_query.lower()
-
-    for keyword in forbidden_keywords:
-
-        if keyword in query_lower:
-
+    for keyword in forbidden:
+        if keyword in query_clean:
             return {
-                "error": f"عملية SQL غير مسموحة: {keyword}"
+                "error": f"SQL operation غير مسموحة: {keyword}"
             }
-
-    # --------------------------------------------------------
-    # تنفيذ Query
-    # --------------------------------------------------------
 
     conn = get_connection()
 
     try:
+        rows = conn.execute(query).fetchall()
 
-        cursor = conn.execute(clean_query)
-
-        rows = cursor.fetchall()
-
-        result = [
+        return [
             dict(row)
             for row in rows
         ]
 
-        logging.info(
-            f"Result=execute_sql | rows={len(result)}"
-        )
-
-        return result
-
     except Exception as error:
-
-        logging.error(
-            f"SQL Error={error}"
-        )
-
         return {
             "error": str(error)
         }
 
     finally:
-
         conn.close()
 
-
-# ============================================================
-# Tool: تحليل المخزون
-# ============================================================
 
 @mcp.tool()
 def analyze_inventory() -> dict:
 
-    logging.info(
-        "Tool=analyze_inventory"
-    )
-
     conn = get_connection()
 
     try:
 
-        # ----------------------------------------------------
-        # جميع المنتجات
-        # ----------------------------------------------------
+        total_products = conn.execute(
+            "SELECT COUNT(*) AS total FROM products"
+        ).fetchone()["total"]
 
-        cursor = conn.execute(
+        total_stock = conn.execute(
+            """
+            SELECT COALESCE(SUM(stock), 0) AS total
+            FROM products
+            """
+        ).fetchone()["total"]
+
+        average_stock = conn.execute(
+            """
+            SELECT COALESCE(AVG(stock), 0) AS average
+            FROM products
+            """
+        ).fetchone()["average"]
+
+        low_stock = conn.execute(
             """
             SELECT name, stock
             FROM products
+            WHERE stock < 10
             ORDER BY stock ASC
             """
-        )
+        ).fetchall()
 
-        products = [
-            dict(row)
-            for row in cursor.fetchall()
-        ]
-
-        # ----------------------------------------------------
-        # المنتجات منخفضة المخزون
-        # ----------------------------------------------------
-
-        low_stock = [
-            product
-            for product in products
-            if product["stock"] < 10
-        ]
-
-        # ----------------------------------------------------
-        # إحصائيات
-        # ----------------------------------------------------
-
-        total_products = len(products)
-
-        total_stock = sum(
-            product["stock"]
-            for product in products
-        )
-
-        average_stock = (
-            total_stock / total_products
-            if total_products
-            else 0
-        )
-
-        result = {
+        return {
             "total_products": total_products,
             "total_stock_units": total_stock,
-            "average_stock": round(
-                average_stock,
-                2
-            ),
+            "average_stock": round(average_stock, 2),
             "low_stock_count": len(low_stock),
-            "low_stock_products": low_stock,
+            "low_stock_products": [
+                dict(row)
+                for row in low_stock
+            ],
         }
 
-        logging.info(
-            f"Result=analyze_inventory | result={result}"
-        )
-
-        return result
-
     finally:
-
         conn.close()
 
 
 # ============================================================
-# Tool: تحديث حالة الطلب
-# ============================================================
-
-@mcp.tool()
-def update_order_status(
-    order_id: str,
-    new_status: str
-) -> dict:
-
-    logging.info(
-        f"Tool=update_order_status | "
-        f"order_id={order_id} | "
-        f"new_status={new_status}"
-    )
-
-    allowed_statuses = [
-        "جديد",
-        "قيد التجهيز",
-        "في الطريق",
-        "تم التسليم",
-        "ملغي",
-    ]
-
-    if new_status not in allowed_statuses:
-
-        return {
-            "error": (
-                f"حالة الطلب غير مسموحة: {new_status}"
-            )
-        }
-
-    conn = get_connection()
-
-    try:
-
-        cursor = conn.execute(
-            """
-            SELECT id, status
-            FROM orders
-            WHERE id = ?
-            """,
-            (order_id,),
-        )
-
-        row = cursor.fetchone()
-
-        if row is None:
-
-            return {
-                "error": f"لا يوجد طلب برقم {order_id}"
-            }
-
-        old_status = row["status"]
-
-        conn.execute(
-            """
-            UPDATE orders
-            SET status = ?
-            WHERE id = ?
-            """,
-            (new_status, order_id),
-        )
-
-        conn.commit()
-
-        result = {
-            "order_id": order_id,
-            "old_status": old_status,
-            "new_status": new_status,
-            "updated": True,
-        }
-
-        logging.info(
-            f"Result=update_order_status | "
-            f"result={result}"
-        )
-
-        return result
-
-    except Exception as error:
-
-        conn.rollback()
-
-        logging.error(
-            f"Update order error={error}"
-        )
-
-        return {
-            "error": str(error)
-        }
-
-    finally:
-
-        conn.close()
-
-
-# ============================================================
-# Tool: تحديث المخزون
+# WRITE TOOLS
 # ============================================================
 
 @mcp.tool()
 def update_inventory(
     product_name: str,
-    quantity: int
+    quantity: int,
+    confirmed: bool = False,
 ) -> dict:
 
-    logging.info(
-        f"Tool=update_inventory | "
-        f"product={product_name} | "
-        f"quantity={quantity}"
-    )
-
     if quantity <= 0:
-
         return {
             "error": "الكمية يجب أن تكون أكبر من صفر."
         }
@@ -459,26 +210,46 @@ def update_inventory(
 
     try:
 
-        cursor = conn.execute(
+        row = conn.execute(
             """
             SELECT name, stock
             FROM products
             WHERE name = ?
             """,
             (product_name,),
-        )
-
-        row = cursor.fetchone()
+        ).fetchone()
 
         if row is None:
-
             return {
                 "error": f"المنتج غير موجود: {product_name}"
             }
 
         old_stock = row["stock"]
-
         new_stock = old_stock + quantity
+
+        # ----------------------------------------------------
+        # طلب تأكيد قبل التنفيذ
+        # ----------------------------------------------------
+
+        if not confirmed:
+
+            return {
+                "requires_confirmation": True,
+                "action": "update_inventory",
+                "product_name": product_name,
+                "quantity": quantity,
+                "old_stock": old_stock,
+                "new_stock": new_stock,
+                "message": (
+                    f"سيتم إضافة {quantity} وحدة إلى "
+                    f"{product_name}. "
+                    f"المخزون سيصبح {new_stock}."
+                ),
+            }
+
+        # ----------------------------------------------------
+        # التنفيذ
+        # ----------------------------------------------------
 
         conn.execute(
             """
@@ -499,10 +270,7 @@ def update_inventory(
             "updated": True,
         }
 
-        logging.info(
-            f"Result=update_inventory | "
-            f"result={result}"
-        )
+        audit("UPDATE_INVENTORY", result)
 
         return result
 
@@ -510,22 +278,115 @@ def update_inventory(
 
         conn.rollback()
 
-        logging.error(
-            f"Update inventory error={error}"
+        return {
+            "error": str(error)
+        }
+
+    finally:
+        conn.close()
+
+
+@mcp.tool()
+def update_order_status(
+    order_id: str,
+    new_status: str,
+    confirmed: bool = False,
+) -> dict:
+
+    allowed_statuses = [
+        "جديد",
+        "قيد التجهيز",
+        "في الطريق",
+        "تم التسليم",
+        "ملغي",
+    ]
+
+    if new_status not in allowed_statuses:
+        return {
+            "error": (
+                f"حالة الطلب غير مسموحة: {new_status}"
+            )
+        }
+
+    conn = get_connection()
+
+    try:
+
+        row = conn.execute(
+            """
+            SELECT id, status
+            FROM orders
+            WHERE id = ?
+            """,
+            (order_id,),
+        ).fetchone()
+
+        if row is None:
+            return {
+                "error": f"لا يوجد طلب برقم {order_id}"
+            }
+
+        old_status = row["status"]
+
+        # ----------------------------------------------------
+        # طلب تأكيد
+        # ----------------------------------------------------
+
+        if not confirmed:
+
+            return {
+                "requires_confirmation": True,
+                "action": "update_order_status",
+                "order_id": order_id,
+                "old_status": old_status,
+                "new_status": new_status,
+                "message": (
+                    f"سيتم تغيير حالة الطلب {order_id} "
+                    f"من '{old_status}' إلى '{new_status}'."
+                ),
+            }
+
+        # ----------------------------------------------------
+        # التنفيذ
+        # ----------------------------------------------------
+
+        conn.execute(
+            """
+            UPDATE orders
+            SET status = ?
+            WHERE id = ?
+            """,
+            (new_status, order_id),
         )
+
+        conn.commit()
+
+        result = {
+            "order_id": order_id,
+            "old_status": old_status,
+            "new_status": new_status,
+            "updated": True,
+        }
+
+        audit("UPDATE_ORDER_STATUS", result)
+
+        return result
+
+    except Exception as error:
+
+        conn.rollback()
 
         return {
             "error": str(error)
         }
 
     finally:
-
         conn.close()
 
+
 # ============================================================
-# تشغيل MCP Server
+# START SERVER
 # ============================================================
 
 if __name__ == "__main__":
-
     mcp.run()
