@@ -1,18 +1,27 @@
+
+
+
+
 .venv/
 __pycache__/
 *.pyc
 
+.pytest_cache/
+
 .env
 
 logs/
-audit.log
+*.log
 
 *.db
 *.sqlite
 *.sqlite3
 
-.pytest_cache/
-.coverage
-
 .vscode/
 .idea/
+
+.DS_Store
+
+dist/
+build/
+*.egg-info/

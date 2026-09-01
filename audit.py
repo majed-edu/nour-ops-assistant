@@ -1,100 +1,69 @@
 import json
 import logging
-from database import get_connection
-from config import AUDIT_LOG
+from datetime import datetime, timezone
+from pathlib import Path
+
+from config import AUDIT_LOG_PATH
 
 
-# ============================================================
-# إعداد Logging
-# ============================================================
+log_path = Path(AUDIT_LOG_PATH)
 
-logging.basicConfig(
-    filename=AUDIT_LOG,
-    level=logging.INFO,
-    format=(
-        "%(asctime)s | "
-        "%(levelname)s | "
-        "%(message)s"
-    ),
+log_path.parent.mkdir(
+    parents=True,
+    exist_ok=True,
 )
 
 
+logger = logging.getLogger("nour_ops_audit")
+
+logger.setLevel(logging.INFO)
+
+if not logger.handlers:
+    handler = logging.FileHandler(
+        log_path,
+        encoding="utf-8",
+    )
+
+    formatter = logging.Formatter(
+        "%(message)s"
+    )
+
+    handler.setFormatter(formatter)
+
+    logger.addHandler(handler)
+
+
 def audit(
-    user,
-    role,
-    action,
-    details,
-    success=True,
-    error=None,
+    action: str,
+    *,
+    user: str = "unknown",
+    role: str = "unknown",
+    details: dict | None = None,
+    success: bool = True,
+    error: str | None = None,
 ):
+    event = {
+        "timestamp": datetime.now(
+            timezone.utc
+        ).isoformat(),
 
-    details_json = json.dumps(
-        details,
-        ensure_ascii=False,
-    )
+        "user": user,
 
-    # --------------------------------------------------------
-    # File log
-    # --------------------------------------------------------
+        "role": role,
 
-    logging.info(
-        "USER=%s | ROLE=%s | ACTION=%s | SUCCESS=%s | DETAILS=%s | ERROR=%s",
-        user,
-        role,
-        action,
-        success,
-        details_json,
-        error,
-    )
+        "action": action,
 
-    # --------------------------------------------------------
-    # Database audit
-    # --------------------------------------------------------
+        "success": success,
 
-    conn = get_connection()
+        "details": details or {},
+    }
 
-    try:
+    if error:
+        event["error"] = error
 
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS audit_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_name TEXT,
-                role TEXT,
-                action TEXT,
-                details TEXT,
-                success INTEGER,
-                error TEXT,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-            """
+    logger.info(
+        json.dumps(
+            event,
+            ensure_ascii=False,
         )
-
-        conn.execute(
-            """
-            INSERT INTO audit_logs
-            (
-                user_name,
-                role,
-                action,
-                details,
-                success,
-                error
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                user,
-                role,
-                action,
-                details_json,
-                1 if success else 0,
-                error,
-            ),
-        )
-
-        conn.commit()
-
-    finally:
-
-        conn.close()
+    )

@@ -1,99 +1,98 @@
-import os
-import json
 import asyncio
+import json
+from typing import Any
 
-from dotenv import load_dotenv
 from groq import Groq
-from mcp import Client, StdioServerParameters
+from mcp.client.stdio import (
+    StdioServerParameters,
+    stdio_client,
+)
+from mcp.client.session import ClientSession
 
-
-load_dotenv()
+from audit import audit
+from config import (
+    GROQ_API_KEY,
+    GROQ_MODEL,
+    MCP_SERVER_PATH,
+)
+from permissions import (
+    require_read,
+    require_write,
+)
 
 
 client = Groq(
-    api_key=os.getenv("GROQ_API_KEY")
+    api_key=GROQ_API_KEY
 )
 
 
-MODEL = os.getenv(
-    "MODEL",
-    "openai/gpt-oss-20b"
-)
+SYSTEM_PROMPT = """
+أنت Nour Ops Assistant، مساعد عمليات للشركة.
+
+لديك إمكانية الوصول إلى أدوات MCP الخاصة بالطلبات والمخزون.
+
+القواعد:
+
+1. استخدم الأدوات عندما تحتاج بيانات حقيقية من قاعدة البيانات.
+2. لا تخمن معلومات الطلبات أو المنتجات.
+3. استخدم get_order_status للاستعلام عن الطلب.
+4. استخدم check_inventory للاستعلام عن منتج محدد.
+5. استخدم analyze_inventory لتحليل المخزون.
+6. استخدم execute_sql فقط للاستعلامات SELECT.
+7. استخدم get_schema إذا احتجت معرفة بنية قاعدة البيانات.
+8. عمليات التعديل تحتاج confirmation.
+9. لا تعتبر عملية التعديل ناجحة إلا إذا أعادت الأداة updated=true.
+10. أجب بالعربية بشكل واضح ومختصر.
+11. إذا كانت النتيجة تحتوي عدة منتجات، استخدم جدول Markdown مناسب.
+12. لا تنفذ SQL خطيرًا أو غير متعلق ببيانات الشركة.
+"""
 
 
-SERVER_PARAMS = StdioServerParameters(
-    command="python",
-    args=["mcp_server.py"],
-)
+pending_confirmations: dict[str, dict] = {}
 
 
 def convert_mcp_tools_to_groq(
-    mcp_tools
-):
+    tools,
+) -> list[dict]:
 
-    tools = []
+    result = []
 
-    for tool in mcp_tools:
+    for tool in tools:
 
-        schema = dict(
-            tool.input_schema
+        schema = getattr(
+            tool,
+            "input_schema",
+            None,
         )
 
-        # ----------------------------------------------------
-        # لا نعرض role و user للنموذج
-        # ----------------------------------------------------
-
-        properties = schema.get(
-            "properties",
-            {}
-        )
-
-        properties.pop(
-            "role",
-            None
-        )
-
-        properties.pop(
-            "user",
-            None
-        )
-
-        required = schema.get(
-            "required",
-            []
-        )
-
-        required = [
-            field
-            for field in required
-            if field not in {
-                "role",
-                "user",
+        if schema is None:
+            schema = {
+                "type": "object",
+                "properties": {},
             }
-        ]
 
-        schema["properties"] = properties
-        schema["required"] = required
-
-        tools.append(
+        result.append(
             {
                 "type": "function",
+
                 "function": {
-                    "name": tool.name,
-                    "description": (
-                        tool.description or ""
-                    ),
-                    "parameters": schema,
+                    "name":
+                        tool.name,
+
+                    "description":
+                        tool.description
+                        or "",
+
+                    "parameters":
+                        schema,
                 },
             }
         )
 
-    return tools
+    return result
 
 
-def extract_mcp_result(
-    result
-):
+def extract_tool_result(result) -> Any:
 
     structured = getattr(
         result,
@@ -102,19 +101,14 @@ def extract_mcp_result(
     )
 
     if structured:
-
-        if (
-            isinstance(
-                structured,
-                dict
-            )
+        if isinstance(
+            structured,
+            dict,
         ):
-
-            if "result" in structured:
-
-                return structured["result"]
-
-            return structured
+            return structured.get(
+                "result",
+                structured,
+            )
 
         return structured
 
@@ -124,367 +118,404 @@ def extract_mcp_result(
         [],
     )
 
-    values = []
+    texts = []
 
     for item in content:
 
         text = getattr(
             item,
             "text",
-            None
+            None,
         )
 
-        if text is None:
-            continue
+        if text:
+            texts.append(text)
 
-        try:
+    if not texts:
+        return {}
 
-            values.append(
-                json.loads(text)
-            )
+    combined = "\n".join(texts)
 
-        except Exception:
-
-            values.append(text)
-
-    if len(values) == 1:
-
-        return values[0]
-
-    return values
-
-
-async def _execute_confirmed_action(
-    action,
-    arguments,
-    role,
-    user,
-):
-
-    async with Client(
-        SERVER_PARAMS
-    ) as mcp:
-
-        tools_result = await mcp.list_tools()
-
-        available_tools = {
-            tool.name
-            for tool in tools_result.tools
-        }
-
-        if action not in available_tools:
-
-            return {
-                "error":
-                f"MCP Tool غير موجودة: {action}"
-            }
-
-        final_arguments = dict(
-            arguments
-        )
-
-        # ----------------------------------------------------
-        # الهوية والصلاحية تأتي من التطبيق
-        # وليس من LLM
-        # ----------------------------------------------------
-
-        final_arguments[
-            "confirmed"
-        ] = True
-
-        final_arguments[
-            "role"
-        ] = role
-
-        final_arguments[
-            "user"
-        ] = user
-
-        result = await mcp.call_tool(
-            action,
-            final_arguments,
-        )
-
-        return extract_mcp_result(
-            result
-        )
-
-
-def execute_confirmed_action(
-    action,
-    arguments,
-    role,
-    user,
-):
-
-    return asyncio.run(
-        _execute_confirmed_action(
-            action,
-            arguments,
-            role,
-            user,
-        )
-    )
-
-
-async def _run_agent(
-    user_message,
-    role,
-    user,
-):
-
-    async with Client(
-        SERVER_PARAMS
-    ) as mcp:
-
-        tools_result = await mcp.list_tools()
-
-        print("[MCP] Connected")
-
-        print(
-            "[MCP] Tools:",
-            [
-                tool.name
-                for tool in tools_result.tools
-            ],
-        )
-
-        groq_tools = (
-            convert_mcp_tools_to_groq(
-                tools_result.tools
-            )
-        )
-
-        messages = [
-
-            {
-                "role": "system",
-                "content": f"""
-أنت مساعد عمليات ذكي لمتجر Nour Ops Assistant.
-
-المستخدم الحالي:
-{user}
-
-الصلاحية:
-{role}
-
-استخدم MCP للوصول إلى البيانات الحقيقية.
-
-قواعد صارمة:
-
-- لا تخترع بيانات.
-- لا تخبر المستخدم بمعلومات غير موجودة في نتائج الأدوات.
-- استخدم get_order_status للطلبات.
-- استخدم check_inventory للمنتجات.
-- استخدم analyze_inventory للتقارير.
-- استخدم execute_sql عند الحاجة إلى استعلامات مرنة.
-- execute_sql للقراءة فقط.
-- عمليات التعديل تحتاج إلى Confirmation.
-- لا تعتبر العملية ناجحة إلا إذا returned updated=true.
-- لا تطلب من المستخدم كتابة SQL بنفسه إذا كان بإمكانك توليده.
-- استخدم Schema عند الحاجة إلى Text-to-SQL.
-- كن مختصرًا وواضحًا.
-""",
-            },
-
-            {
-                "role": "user",
-                "content": user_message,
-            },
-
+    try:
+        parsed = [
+            json.loads(text)
+            for text in texts
         ]
 
-        while True:
+        if len(parsed) == 1:
+            return parsed[0]
 
-            response = client.chat.completions.create(
-                model=MODEL,
-                messages=messages,
-                tools=groq_tools,
-                tool_choice="auto",
+        return parsed
+
+    except json.JSONDecodeError:
+
+        return combined
+
+
+def is_write_tool(
+    tool_name: str,
+) -> bool:
+
+    return tool_name in {
+        "update_inventory",
+        "update_order_status",
+    }
+
+
+def confirmation_key(
+    user: str,
+) -> str:
+
+    return user
+
+
+async def execute_confirmed_action(
+    action: str,
+    arguments: dict,
+    role: str,
+    user: str,
+):
+
+    require_write(role)
+
+    if action not in {
+        "update_inventory",
+        "update_order_status",
+    }:
+        raise ValueError(
+            "عملية التعديل غير مسموحة."
+        )
+
+    key = confirmation_key(user)
+
+    pending = pending_confirmations.get(
+        key
+    )
+
+    if not pending:
+        raise ValueError(
+            "لا توجد عملية معلقة تحتاج إلى تأكيد."
+        )
+
+    if pending["action"] != action:
+        raise ValueError(
+            "عملية التأكيد لا تطابق العملية المعلقة."
+        )
+
+    expected_arguments = pending[
+        "arguments"
+    ]
+
+    for name, value in expected_arguments.items():
+
+        if arguments.get(name) != value:
+            raise ValueError(
+                "بيانات التأكيد لا تطابق العملية الأصلية."
             )
 
-            message = (
-                response.choices[0].message
+    server = StdioServerParameters(
+        command="python",
+        args=[
+            MCP_SERVER_PATH,
+        ],
+    )
+
+    async with stdio_client(server) as (
+        read_stream,
+        write_stream,
+    ):
+
+        async with ClientSession(
+            read_stream,
+            write_stream,
+        ) as session:
+
+            await session.initialize()
+
+            result = await session.call_tool(
+                action,
+                arguments={
+                    **expected_arguments,
+                    "confirmed": True,
+                },
             )
 
-            assistant_message = {
-                "role": "assistant"
-            }
-
-            if message.content:
-
-                assistant_message[
-                    "content"
-                ] = message.content
-
-            if message.tool_calls:
-
-                assistant_message[
-                    "tool_calls"
-                ] = []
-
-                for call in message.tool_calls:
-
-                    assistant_message[
-                        "tool_calls"
-                    ].append(
-                        {
-                            "id": call.id,
-                            "type": "function",
-                            "function": {
-                                "name":
-                                call.function.name,
-                                "arguments":
-                                call.function.arguments,
-                            },
-                        }
-                    )
-
-            messages.append(
-                assistant_message
+            data = extract_tool_result(
+                result
             )
 
-            if not message.tool_calls:
+            pending_confirmations.pop(
+                key,
+                None,
+            )
 
-                return message.content
+            audit(
+                "CONFIRMED_WRITE",
+                user=user,
+                role=role,
+                details={
+                    "action":
+                        action,
+                    "arguments":
+                        expected_arguments,
+                    "result":
+                        data,
+                },
+                success=True,
+            )
 
-            for tool_call in (
-                message.tool_calls
-            ):
+            return data
 
-                tool_name = (
-                    tool_call.function.name
+
+async def run_agent(
+    user_message: str,
+    role: str = "readonly",
+    user: str = "api_user",
+):
+
+    require_read(role)
+
+    server = StdioServerParameters(
+        command="python",
+        args=[
+            MCP_SERVER_PATH,
+        ],
+    )
+
+    async with stdio_client(server) as (
+        read_stream,
+        write_stream,
+    ):
+
+        async with ClientSession(
+            read_stream,
+            write_stream,
+        ) as session:
+
+            await session.initialize()
+
+            tools_result = (
+                await session.list_tools()
+            )
+
+            tools = tools_result.tools
+
+            print(
+                "[MCP] Connected"
+            )
+
+            print(
+                "[MCP] Tools:",
+                [
+                    tool.name
+                    for tool in tools
+                ],
+            )
+
+            groq_tools = (
+                convert_mcp_tools_to_groq(
+                    tools
                 )
+            )
 
-                try:
+            messages = [
+                {
+                    "role":
+                        "system",
 
-                    arguments = json.loads(
-                        tool_call.function.arguments
-                    )
+                    "content":
+                        SYSTEM_PROMPT,
+                },
 
-                except Exception:
-
-                    arguments = {}
-
-                # ------------------------------------------------
-                # الهوية لا تأتي من LLM
-                # ------------------------------------------------
-
-                arguments.pop(
-                    "role",
-                    None
-                )
-
-                arguments.pop(
-                    "user",
-                    None
-                )
-
-                arguments[
-                    "role"
-                ] = role
-
-                arguments[
-                    "user"
-                ] = user
-
-                print(
-                    f"\n[Agent] يستخدم MCP Tool: "
-                    f"{tool_name}"
-                )
-
-                print(
-                    f"[Agent] المعطيات: "
-                    f"{arguments}"
-                )
-
-                result = await mcp.call_tool(
-                    tool_name,
-                    arguments,
-                )
-
-                tool_result = (
-                    extract_mcp_result(
-                        result
-                    )
-                )
-
-                print(
-                    "[Agent] نتيجة MCP Tool:",
-                    json.dumps(
-                        tool_result,
-                        ensure_ascii=False,
-                    ),
-                )
-
-                # ------------------------------------------------
-                # Confirmation
-                # ------------------------------------------------
-
-                if (
-                    isinstance(
-                        tool_result,
-                        dict,
-                    )
-                    and tool_result.get(
-                        "requires_confirmation"
-                    )
-                ):
-
-                    clean_arguments = dict(
-                        arguments
-                    )
-
-                    clean_arguments.pop(
-                        "role",
-                        None
-                    )
-
-                    clean_arguments.pop(
+                {
+                    "role":
                         "user",
-                        None
+
+                    "content":
+                        user_message,
+                },
+            ]
+
+            for _ in range(5):
+
+                response = client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=messages,
+                    tools=groq_tools,
+                    tool_choice="auto",
+                    temperature=0,
+                )
+
+                message = response.choices[
+                    0
+                ].message
+
+                tool_calls = (
+                    message.tool_calls
+                    or []
+                )
+
+                if not tool_calls:
+
+                    answer = (
+                        message.content
+                        or "لم أتمكن من الحصول على إجابة."
                     )
 
-                    return {
-                        "requires_confirmation": True,
-                        "action":
-                            tool_result.get(
-                                "action",
-                                tool_name,
-                            ),
-                        "arguments":
-                            clean_arguments,
-                        "message":
-                            tool_result.get(
-                                "message",
-                                "هل تريد تنفيذ العملية؟",
-                            ),
-                    }
+                    return answer
 
                 messages.append(
                     {
-                        "role": "tool",
-                        "tool_call_id":
-                            tool_call.id,
+                        "role":
+                            "assistant",
+
                         "content":
-                            json.dumps(
-                                tool_result,
-                                ensure_ascii=False,
-                            ),
+                            message.content
+                            or "",
+
+                        "tool_calls": [
+                            {
+                                "id":
+                                    call.id,
+
+                                "type":
+                                    "function",
+
+                                "function": {
+                                    "name":
+                                        call.function.name,
+
+                                    "arguments":
+                                        call.function.arguments,
+                                },
+                            }
+
+                            for call in tool_calls
+                        ],
                     }
                 )
 
+                for call in tool_calls:
+
+                    tool_name = (
+                        call.function.name
+                    )
+
+                    try:
+                        arguments = json.loads(
+                            call.function.arguments
+                        )
+
+                    except json.JSONDecodeError:
+                        arguments = {}
+
+                    print(
+                        f"\n[Agent] يستخدم MCP Tool: "
+                        f"{tool_name}"
+                    )
+
+                    print(
+                        "[Agent] المعطيات:",
+                        arguments,
+                    )
+
+                    if is_write_tool(
+                        tool_name
+                    ):
+
+                        if not is_admin(
+                            role
+                        ):
+                            tool_result = {
+                                "error":
+                                    "لا توجد صلاحية للتعديل."
+                            }
+
+                        else:
+
+                            key = confirmation_key(
+                                user
+                            )
+
+                            pending_confirmations[
+                                key
+                            ] = {
+                                "action":
+                                    tool_name,
+
+                                "arguments":
+                                    arguments,
+                            }
+
+                            tool_result = {
+                                "requires_confirmation":
+                                    True,
+
+                                "action":
+                                    tool_name,
+
+                                "arguments":
+                                    arguments,
+
+                                "message":
+                                    "هذه العملية تحتاج إلى تأكيد."
+                            }
+
+                    else:
+
+                        result = (
+                            await session.call_tool(
+                                tool_name,
+                                arguments,
+                            )
+                        )
+
+                        tool_result = (
+                            extract_tool_result(
+                                result
+                            )
+                        )
+
+                        print(
+                            "[Agent] نتيجة MCP Tool:",
+                            tool_result,
+                        )
+
+                    messages.append(
+                        {
+                            "role":
+                                "tool",
+
+                            "tool_call_id":
+                                call.id,
+
+                            "content":
+                                json.dumps(
+                                    tool_result,
+                                    ensure_ascii=False,
+                                ),
+                        }
+                    )
+
+            return (
+                "تعذر إكمال العملية بعد عدة محاولات."
+            )
+
+
+def is_admin(role: str) -> bool:
+    return role == "admin"
+
 
 def run_agent_loop(
-    user_message,
-    role="readonly",
-    user="console_user",
+    user_message: str,
+    role: str = "readonly",
+    user: str = "console_user",
 ):
 
     return asyncio.run(
-        _run_agent(
+        run_agent(
             user_message,
-            role,
-            user,
+            role=role,
+            user=user,
         )
     )

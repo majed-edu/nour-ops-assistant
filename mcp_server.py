@@ -1,40 +1,13 @@
 import json
-import logging
+import sqlite3
 
 from mcp.server.mcpserver import MCPServer
 
-from database import (
-    get_connection,
-    fetch_one,
-    fetch_all,
-    execute_write,
-)
-
-from database_schema import (
-    schema_as_text,
-)
-
-from permissions import (
-    require_read,
-    require_write,
-)
-
-from sql_security import (
-    validate_select_query,
-)
-
 from audit import audit
-
-from config import (
-    LOW_STOCK_THRESHOLD,
-    AUDIT_LOG,
-)
-
-
-logging.basicConfig(
-    filename=AUDIT_LOG,
-    level=logging.INFO,
-    format="%(asctime)s | %(message)s",
+from config import DB_PATH
+from permissions import require_write
+from sql_security import (
+    validate_select_sql,
 )
 
 
@@ -43,22 +16,25 @@ mcp = MCPServer(
 )
 
 
-# ============================================================
-# READ TOOLS
-# ============================================================
+def get_connection():
+    conn = sqlite3.connect(
+        DB_PATH
+    )
+
+    conn.row_factory = sqlite3.Row
+
+    return conn
+
 
 @mcp.tool()
 def get_order_status(
     order_id: str,
-    role: str = "readonly",
-    user: str = "unknown",
 ) -> dict:
 
+    conn = get_connection()
+
     try:
-
-        require_read(role)
-
-        result = fetch_one(
+        row = conn.execute(
             """
             SELECT
                 customer_name,
@@ -69,58 +45,29 @@ def get_order_status(
             WHERE id = ?
             """,
             (order_id,),
-        )
+        ).fetchone()
 
-        if result is None:
-
-            result = {
-                "error": (
+        if row is None:
+            return {
+                "error":
                     f"لا يوجد طلب برقم {order_id}"
-                )
             }
 
-        audit(
-            user,
-            role,
-            "GET_ORDER_STATUS",
-            {
-                "order_id": order_id
-            },
-            success=True,
-        )
+        return dict(row)
 
-        return result
-
-    except Exception as error:
-
-        audit(
-            user,
-            role,
-            "GET_ORDER_STATUS",
-            {
-                "order_id": order_id
-            },
-            success=False,
-            error=str(error),
-        )
-
-        return {
-            "error": str(error)
-        }
+    finally:
+        conn.close()
 
 
 @mcp.tool()
 def check_inventory(
     product_name: str,
-    role: str = "readonly",
-    user: str = "unknown",
 ) -> dict:
 
+    conn = get_connection()
+
     try:
-
-        require_read(role)
-
-        result = fetch_one(
+        row = conn.execute(
             """
             SELECT
                 name,
@@ -130,283 +77,209 @@ def check_inventory(
             WHERE name = ?
             """,
             (product_name,),
-        )
+        ).fetchone()
 
-        if result is None:
-
-            result = {
-                "error": (
-                    f"المنتج غير موجود: "
-                    f"{product_name}"
-                )
+        if row is None:
+            return {
+                "error":
+                    f"المنتج غير موجود: {product_name}"
             }
-
-        else:
-
-            result = {
-                "product_name": result["name"],
-                "price": result["price"],
-                "stock": result["stock"],
-            }
-
-        audit(
-            user,
-            role,
-            "CHECK_INVENTORY",
-            {
-                "product_name": product_name
-            },
-            success=True,
-        )
-
-        return result
-
-    except Exception as error:
-
-        audit(
-            user,
-            role,
-            "CHECK_INVENTORY",
-            {
-                "product_name": product_name
-            },
-            success=False,
-            error=str(error),
-        )
 
         return {
-            "error": str(error)
+            "product_name": row["name"],
+            "price": row["price"],
+            "stock": row["stock"],
         }
+
+    finally:
+        conn.close()
 
 
 @mcp.tool()
-def get_schema(
-    role: str = "readonly",
-    user: str = "unknown",
-) -> dict:
+def get_schema() -> dict:
+
+    conn = get_connection()
 
     try:
+        tables = conn.execute(
+            """
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table'
+            AND name NOT LIKE 'sqlite_%'
+            ORDER BY name
+            """
+        ).fetchall()
 
-        require_read(role)
+        result = {}
 
-        schema = schema_as_text()
+        for table in tables:
 
-        audit(
-            user,
-            role,
-            "GET_SCHEMA",
-            {},
-            success=True,
-        )
+            table_name = table["name"]
 
-        return {
-            "schema": schema
-        }
+            columns = conn.execute(
+                f"""
+                PRAGMA table_info(
+                    "{table_name}"
+                )
+                """
+            ).fetchall()
 
-    except Exception as error:
+            result[table_name] = [
+                {
+                    "name": column["name"],
+                    "type": column["type"],
+                    "nullable": not bool(
+                        column["notnull"]
+                    ),
+                }
+                for column in columns
+            ]
 
-        audit(
-            user,
-            role,
-            "GET_SCHEMA",
-            {},
-            success=False,
-            error=str(error),
-        )
+        return result
 
-        return {
-            "error": str(error)
-        }
+    finally:
+        conn.close()
 
 
 @mcp.tool()
 def execute_sql(
     query: str,
-    role: str = "readonly",
-    user: str = "unknown",
 ) -> dict:
 
     try:
-
-        require_read(role)
-
-        safe_query = validate_select_query(
+        safe_query = validate_select_sql(
             query
         )
-
-        rows = fetch_all(
-            safe_query
-        )
-
-        audit(
-            user,
-            role,
-            "EXECUTE_SQL",
-            {
-                "query": safe_query,
-                "rows": len(rows),
-            },
-            success=True,
-        )
-
-        return {
-            "result": rows
-        }
-
     except Exception as error:
-
-        audit(
-            user,
-            role,
-            "EXECUTE_SQL",
-            {
-                "query": query
-            },
-            success=False,
-            error=str(error),
-        )
-
         return {
             "error": str(error)
         }
 
-
-@mcp.tool()
-def analyze_inventory(
-    role: str = "readonly",
-    user: str = "unknown",
-) -> dict:
+    conn = get_connection()
 
     try:
+        rows = conn.execute(
+            safe_query
+        ).fetchall()
 
-        require_read(role)
+        return {
+            "result": [
+                dict(row)
+                for row in rows
+            ]
+        }
 
-        conn = get_connection()
+    except sqlite3.Error as error:
 
-        try:
+        return {
+            "error":
+                f"SQL error: {error}"
+        }
 
-            total_products = conn.execute(
-                """
-                SELECT COUNT(*) AS total
-                FROM products
-                """
-            ).fetchone()["total"]
+    finally:
+        conn.close()
 
-            total_stock = conn.execute(
-                """
-                SELECT COALESCE(
-                    SUM(stock), 0
+
+@mcp.tool()
+def analyze_inventory() -> dict:
+
+    conn = get_connection()
+
+    try:
+        total_products = conn.execute(
+            """
+            SELECT COUNT(*) AS total
+            FROM products
+            """
+        ).fetchone()["total"]
+
+        total_stock = conn.execute(
+            """
+            SELECT
+                COALESCE(
+                    SUM(stock),
+                    0
                 ) AS total
-                FROM products
-                """
-            ).fetchone()["total"]
+            FROM products
+            """
+        ).fetchone()["total"]
 
-            average_stock = conn.execute(
-                """
-                SELECT COALESCE(
-                    AVG(stock), 0
+        average_stock = conn.execute(
+            """
+            SELECT
+                COALESCE(
+                    AVG(stock),
+                    0
                 ) AS average
-                FROM products
-                """
-            ).fetchone()["average"]
+            FROM products
+            """
+        ).fetchone()["average"]
 
-            low_stock = conn.execute(
-                f"""
-                SELECT name, stock
-                FROM products
-                WHERE stock < ?
-                ORDER BY stock ASC
-                """,
-                (LOW_STOCK_THRESHOLD,),
-            ).fetchall()
+        low_stock = conn.execute(
+            """
+            SELECT name, stock
+            FROM products
+            WHERE stock < 10
+            ORDER BY stock ASC
+            """
+        ).fetchall()
 
-        finally:
+        return {
+            "total_products":
+                total_products,
 
-            conn.close()
+            "total_stock_units":
+                total_stock,
 
-        result = {
-            "total_products": total_products,
-            "total_stock_units": total_stock,
-            "average_stock": round(
-                average_stock,
-                2,
-            ),
-            "low_stock_count": len(
-                low_stock
-            ),
+            "average_stock":
+                round(
+                    average_stock,
+                    2,
+                ),
+
+            "low_stock_count":
+                len(low_stock),
+
             "low_stock_products": [
                 dict(row)
                 for row in low_stock
             ],
         }
 
-        audit(
-            user,
-            role,
-            "ANALYZE_INVENTORY",
-            result,
-            success=True,
-        )
+    finally:
+        conn.close()
 
-        return result
-
-    except Exception as error:
-
-        audit(
-            user,
-            role,
-            "ANALYZE_INVENTORY",
-            {},
-            success=False,
-            error=str(error),
-        )
-
-        return {
-            "error": str(error)
-        }
-
-
-# ============================================================
-# WRITE TOOLS
-# ============================================================
 
 @mcp.tool()
 def update_inventory(
     product_name: str,
     quantity: int,
     confirmed: bool = False,
-    role: str = "readonly",
-    user: str = "unknown",
 ) -> dict:
 
+    if quantity <= 0:
+        return {
+            "error":
+                "الكمية يجب أن تكون أكبر من صفر."
+        }
+
+    conn = get_connection()
+
     try:
-
-        require_write(role)
-
-        if quantity <= 0:
-
-            return {
-                "error": (
-                    "الكمية يجب أن تكون أكبر من صفر."
-                )
-            }
-
-        row = fetch_one(
+        row = conn.execute(
             """
             SELECT name, stock
             FROM products
             WHERE name = ?
             """,
             (product_name,),
-        )
+        ).fetchone()
 
         if row is None:
-
             return {
-                "error": (
-                    f"المنتج غير موجود: "
-                    f"{product_name}"
-                )
+                "error":
+                    f"المنتج غير موجود: {product_name}"
             }
 
         old_stock = row["stock"]
@@ -415,31 +288,28 @@ def update_inventory(
             old_stock + quantity
         )
 
-        # ----------------------------------------------------
-        # Confirmation
-        # ----------------------------------------------------
-
         if not confirmed:
-
             return {
                 "requires_confirmation": True,
-                "action": "update_inventory",
-                "product_name": product_name,
-                "quantity": quantity,
-                "old_stock": old_stock,
-                "new_stock": new_stock,
+                "action":
+                    "update_inventory",
+                "product_name":
+                    product_name,
+                "quantity":
+                    quantity,
+                "old_stock":
+                    old_stock,
+                "new_stock":
+                    new_stock,
                 "message": (
-                    f"سيتم إضافة {quantity} وحدة "
-                    f"إلى {product_name}. "
-                    f"المخزون سيصبح {new_stock}."
+                    f"سيتم إضافة {quantity} "
+                    f"وحدة إلى {product_name}. "
+                    f"المخزون سيصبح "
+                    f"{new_stock}."
                 ),
             }
 
-        # ----------------------------------------------------
-        # تنفيذ
-        # ----------------------------------------------------
-
-        execute_write(
+        conn.execute(
             """
             UPDATE products
             SET stock = ?
@@ -451,19 +321,26 @@ def update_inventory(
             ),
         )
 
+        conn.commit()
+
         result = {
-            "product_name": product_name,
-            "old_stock": old_stock,
-            "added_quantity": quantity,
-            "new_stock": new_stock,
-            "updated": True,
+            "product_name":
+                product_name,
+            "old_stock":
+                old_stock,
+            "added_quantity":
+                quantity,
+            "new_stock":
+                new_stock,
+            "updated":
+                True,
         }
 
         audit(
-            user,
-            role,
             "UPDATE_INVENTORY",
-            result,
+            user="mcp",
+            role="admin",
+            details=result,
             success=True,
         )
 
@@ -471,13 +348,17 @@ def update_inventory(
 
     except Exception as error:
 
+        conn.rollback()
+
         audit(
-            user,
-            role,
             "UPDATE_INVENTORY",
-            {
-                "product_name": product_name,
-                "quantity": quantity,
+            user="mcp",
+            role="admin",
+            details={
+                "product_name":
+                    product_name,
+                "quantity":
+                    quantity,
             },
             success=False,
             error=str(error),
@@ -487,14 +368,15 @@ def update_inventory(
             "error": str(error)
         }
 
+    finally:
+        conn.close()
+
 
 @mcp.tool()
 def update_order_status(
     order_id: str,
     new_status: str,
     confirmed: bool = False,
-    role: str = "readonly",
-    user: str = "unknown",
 ) -> dict:
 
     allowed_statuses = {
@@ -505,51 +387,49 @@ def update_order_status(
         "ملغي",
     }
 
+    if new_status not in allowed_statuses:
+        return {
+            "error":
+                f"حالة الطلب غير مسموحة: {new_status}"
+        }
+
+    conn = get_connection()
+
     try:
-
-        require_write(role)
-
-        if new_status not in allowed_statuses:
-
-            return {
-                "error": (
-                    f"حالة الطلب غير مسموحة: "
-                    f"{new_status}"
-                )
-            }
-
-        row = fetch_one(
+        row = conn.execute(
             """
             SELECT id, status
             FROM orders
             WHERE id = ?
             """,
             (order_id,),
-        )
+        ).fetchone()
 
         if row is None:
-
             return {
-                "error": (
-                    f"لا يوجد طلب برقم "
-                    f"{order_id}"
-                )
+                "error":
+                    f"لا يوجد طلب برقم {order_id}"
             }
 
         old_status = row["status"]
 
-        # ----------------------------------------------------
-        # Confirmation
-        # ----------------------------------------------------
-
         if not confirmed:
-
             return {
-                "requires_confirmation": True,
-                "action": "update_order_status",
-                "order_id": order_id,
-                "old_status": old_status,
-                "new_status": new_status,
+                "requires_confirmation":
+                    True,
+
+                "action":
+                    "update_order_status",
+
+                "order_id":
+                    order_id,
+
+                "old_status":
+                    old_status,
+
+                "new_status":
+                    new_status,
+
                 "message": (
                     f"سيتم تغيير حالة الطلب "
                     f"{order_id} من "
@@ -558,11 +438,7 @@ def update_order_status(
                 ),
             }
 
-        # ----------------------------------------------------
-        # تنفيذ
-        # ----------------------------------------------------
-
-        execute_write(
+        conn.execute(
             """
             UPDATE orders
             SET status = ?
@@ -574,18 +450,24 @@ def update_order_status(
             ),
         )
 
+        conn.commit()
+
         result = {
-            "order_id": order_id,
-            "old_status": old_status,
-            "new_status": new_status,
-            "updated": True,
+            "order_id":
+                order_id,
+            "old_status":
+                old_status,
+            "new_status":
+                new_status,
+            "updated":
+                True,
         }
 
         audit(
-            user,
-            role,
             "UPDATE_ORDER_STATUS",
-            result,
+            user="mcp",
+            role="admin",
+            details=result,
             success=True,
         )
 
@@ -593,13 +475,17 @@ def update_order_status(
 
     except Exception as error:
 
+        conn.rollback()
+
         audit(
-            user,
-            role,
             "UPDATE_ORDER_STATUS",
-            {
-                "order_id": order_id,
-                "new_status": new_status,
+            user="mcp",
+            role="admin",
+            details={
+                "order_id":
+                    order_id,
+                "new_status":
+                    new_status,
             },
             success=False,
             error=str(error),
@@ -609,11 +495,9 @@ def update_order_status(
             "error": str(error)
         }
 
+    finally:
+        conn.close()
 
-# ============================================================
-# START MCP
-# ============================================================
 
 if __name__ == "__main__":
-
     mcp.run()

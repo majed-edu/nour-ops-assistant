@@ -1,7 +1,18 @@
-groq
-python-dotenv
-mcp
+# groq
+# python-dotenv
+# mcp
+# fastapi
+# uvicorn
+# pytest
+# httpx
+
+
 fastapi
-uvicorn
+uvicorn[standard]
+pydantic
+python-dotenv
+groq
+mcp
 pytest
+pytest-asyncio
 httpx

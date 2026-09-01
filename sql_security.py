@@ -1,8 +1,9 @@
 import re
+
 from config import MAX_SQL_ROWS
 
 
-FORBIDDEN_KEYWORDS = [
+FORBIDDEN_KEYWORDS = {
     "INSERT",
     "UPDATE",
     "DELETE",
@@ -14,90 +15,98 @@ FORBIDDEN_KEYWORDS = [
     "ATTACH",
     "DETACH",
     "PRAGMA",
-]
+    "VACUUM",
+    "REINDEX",
+}
 
 
-def validate_select_query(query: str):
+ALLOWED_TABLES = {
+    "products",
+    "orders",
+}
 
+
+def normalize_sql(query: str) -> str:
+    return re.sub(
+        r"\s+",
+        " ",
+        query.strip(),
+    )
+
+
+def validate_select_sql(query: str) -> str:
     if not isinstance(query, str):
-
         raise ValueError(
-            "SQL يجب أن يكون نصًا."
+            "SQL query يجب أن تكون نصًا."
         )
 
-    query = query.strip()
+    query = normalize_sql(query)
 
     if not query:
-
         raise ValueError(
-            "SQL فارغ."
+            "SQL query فارغة."
         )
 
-    # --------------------------------------------------------
-    # يجب أن يبدأ بـ SELECT
-    # --------------------------------------------------------
+    if ";" in query.rstrip(";"):
+        raise ValueError(
+            "يسمح بتنفيذ استعلام SQL واحد فقط."
+        )
 
-    if not re.match(
-        r"^SELECT\b",
-        query,
-        re.IGNORECASE,
+    query = query.rstrip(";").strip()
+
+    upper = query.upper()
+
+    if not (
+        upper.startswith("SELECT ")
+        or upper.startswith("SELECT\n")
+        or upper.startswith("WITH ")
     ):
-
         raise ValueError(
-            "مسموح باستخدام SELECT فقط."
+            "يسمح فقط باستعلامات SELECT أو WITH."
         )
-
-    # --------------------------------------------------------
-    # منع أكثر من Statement
-    # --------------------------------------------------------
-
-    cleaned = query.rstrip(";").strip()
-
-    if ";" in cleaned:
-
-        raise ValueError(
-            "يسمح باستعلام SQL واحد فقط."
-        )
-
-    upper = cleaned.upper()
-
-    # --------------------------------------------------------
-    # الكلمات الخطرة
-    # --------------------------------------------------------
 
     for keyword in FORBIDDEN_KEYWORDS:
+        pattern = rf"\b{keyword}\b"
 
-        if re.search(
-            rf"\b{keyword}\b",
-            upper,
-        ):
-
+        if re.search(pattern, upper):
             raise ValueError(
-                f"عملية SQL غير مسموحة: {keyword}"
+                f"SQL operation غير مسموحة: {keyword}"
             )
 
-    # --------------------------------------------------------
-    # منع comments
-    # --------------------------------------------------------
-
-    if "--" in query or "/*" in query:
-
+    if "--" in query:
         raise ValueError(
-            "تعليقات SQL غير مسموحة."
+            "SQL comments غير مسموحة."
         )
 
-    # --------------------------------------------------------
-    # LIMIT إجباري
-    # --------------------------------------------------------
+    if "/*" in query or "*/" in query:
+        raise ValueError(
+            "SQL comments غير مسموحة."
+        )
 
-    if not re.search(
-        r"\bLIMIT\b",
+    if "sqlite_master" in upper:
+        raise ValueError(
+            "الوصول المباشر إلى sqlite_master غير مسموح."
+        )
+
+    if "pragma" in upper:
+        raise ValueError(
+            "PRAGMA غير مسموح."
+        )
+
+    return add_limit(query)
+
+
+def add_limit(query: str) -> str:
+    upper = query.upper()
+
+    if re.search(
+        r"\bLIMIT\s+\d+",
         upper,
     ):
+        return query
 
-        query = (
-            cleaned
-            + f" LIMIT {MAX_SQL_ROWS}"
-        )
+    return f"{query} LIMIT {MAX_SQL_ROWS}"
 
-    return query
+
+def validate_table_name(table: str) -> bool:
+    return table in ALLOWED_TABLES

@@ -1,36 +1,40 @@
-from database import (
-    fetch_one,
-    fetch_all,
-)
+import sqlite3
+
+from config import DB_PATH
 
 
 def test_product_exists():
 
-    product = fetch_one(
-        """
-        SELECT name, stock
-        FROM products
-        WHERE name = ?
-        """,
-        ("iPad",),
+    conn = sqlite3.connect(
+        DB_PATH
     )
 
-    assert product is not None
-    assert product["name"] == "iPad"
+    row = conn.execute(
+        """
+        SELECT name
+        FROM products
+        WHERE name = 'iPad'
+        """
+    ).fetchone()
+
+    conn.close()
+
+    assert row is not None
 
 
 def test_products_query():
 
-    products = fetch_all(
+    conn = sqlite3.connect(
+        DB_PATH
+    )
+
+    rows = conn.execute(
         """
-        SELECT name, stock
+        SELECT name, price, stock
         FROM products
         """
-    )
+    ).fetchall()
 
-    assert isinstance(
-        products,
-        list
-    )
+    conn.close()
 
-    assert len(products) >= 1
+    assert len(rows) >= 1
