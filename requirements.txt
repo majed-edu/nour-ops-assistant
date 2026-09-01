@@ -1,0 +1,7 @@
+groq
+python-dotenv
+mcp
+fastapi
+uvicorn
+pytest
+httpx

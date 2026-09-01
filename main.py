@@ -1,137 +1,90 @@
-
-from agent import run_agent_loop, execute_confirmed_action
+from agent import (
+    run_agent_loop,
+    execute_confirmed_action,
+)
 
 
 print("AI Customer Service Agent")
+print("الوضع: ADMIN")
 print("اكتب exit للخروج")
 
 
-# العملية التي تنتظر تأكيد المستخدم
+ROLE = "admin"
+USER = "console_admin"
+
 pending_confirmation = None
 
 
 while True:
 
-    user_message = input("\nYou: ").strip()
+    user_message = input(
+        "\nYou: "
+    ).strip()
 
     if user_message.lower() == "exit":
-        print("تم إنهاء البرنامج.")
+
+        print(
+            "تم إنهاء البرنامج."
+        )
+
         break
 
     if not user_message:
+
         continue
 
     try:
 
-        normalized = user_message.lower().strip()
+        # ========================================================
+        # Confirmation
+        # ========================================================
 
-        # ============================================================
-        # التعامل مع عملية تنتظر التأكيد
-        # ============================================================
+        if pending_confirmation:
 
-        if pending_confirmation is not None:
+            answer = (
+                user_message
+                .lower()
+                .strip()
+            )
 
-            # --------------------------------------------------------
-            # المستخدم وافق
-            # --------------------------------------------------------
+            if answer in {
+                "نعم",
+                "yes",
+                "y",
+            }:
 
-            if normalized in ["نعم", "نعم.", "yes", "y"]:
+                confirmation = (
+                    pending_confirmation
+                )
 
-                confirmation = pending_confirmation
-
-                # نحذف العملية أولاً حتى لا تتكرر
                 pending_confirmation = None
 
                 print(
-                    f"\n[Agent] تنفيذ العملية المؤكدة: "
-                    f"{confirmation['action']}"
-                )
-
-                print(
-                    f"[Agent] المعطيات: "
-                    f"{confirmation['arguments']}"
-                )
-
-                result = execute_confirmed_action(
+                    "\n[Agent] تنفيذ العملية المؤكدة:",
                     confirmation["action"],
-                    confirmation["arguments"],
+                )
+
+                result = (
+                    execute_confirmed_action(
+                        confirmation["action"],
+                        confirmation["arguments"],
+                        ROLE,
+                        USER,
+                    )
                 )
 
                 print(
-                    f"[Agent] نتيجة العملية: {result}"
+                    "\nAI:",
+                    result,
                 )
-
-                # ----------------------------------------------------
-                # عرض النتيجة للمستخدم
-                # ----------------------------------------------------
-
-                if isinstance(result, dict):
-
-                    if result.get("updated"):
-
-                        if confirmation["action"] == "update_inventory":
-
-                            print(
-                                "\nAI: تم تحديث المخزون بنجاح."
-                            )
-
-                            print(
-                                f"المخزون السابق: "
-                                f"{result['old_stock']}"
-                            )
-
-                            print(
-                                f"الكمية المضافة: "
-                                f"{result['added_quantity']}"
-                            )
-
-                            print(
-                                f"المخزون الجديد: "
-                                f"{result['new_stock']}"
-                            )
-
-                        elif confirmation["action"] == "update_order_status":
-
-                            print(
-                                "\nAI: تم تحديث حالة الطلب بنجاح."
-                            )
-
-                            print(
-                                f"الحالة السابقة: "
-                                f"{result['old_status']}"
-                            )
-
-                            print(
-                                f"الحالة الجديدة: "
-                                f"{result['new_status']}"
-                            )
-
-                    elif result.get("error"):
-
-                        print(
-                            f"\nAI: حدث خطأ: "
-                            f"{result['error']}"
-                        )
-
-                    else:
-
-                        print(
-                            f"\nAI: {result}"
-                        )
-
-                else:
-
-                    print(
-                        f"\nAI: {result}"
-                    )
 
                 continue
 
-            # --------------------------------------------------------
-            # المستخدم رفض
-            # --------------------------------------------------------
-
-            if normalized in ["لا", "لا.", "no", "n"]:
+            if answer in {
+                "لا",
+                "no",
+                "n",
+            }:
 
                 pending_confirmation = None
 
@@ -141,50 +94,61 @@ while True:
 
                 continue
 
-            # --------------------------------------------------------
-            # المستخدم لم يجب بنعم أو لا
-            # نلغي التأكيد ونعتبر الرسالة طلبًا جديدًا
-            # --------------------------------------------------------
-
             pending_confirmation = None
 
-        # ============================================================
-        # تشغيل الـ Agent
-        # ============================================================
+        # ========================================================
+        # Agent
+        # ========================================================
 
-        result = run_agent_loop(user_message)
+        result = run_agent_loop(
+            user_message,
+            role=ROLE,
+            user=USER,
+        )
 
-        # ============================================================
-        # Agent طلب تأكيد عملية
-        # ============================================================
+        # ========================================================
+        # Confirmation requested
+        # ========================================================
 
-        if isinstance(result, dict) and result.get(
-            "requires_confirmation"
+        if (
+            isinstance(result, dict)
+            and result.get(
+                "requires_confirmation"
+            )
         ):
 
             pending_confirmation = {
-                "action": result["action"],
-                "arguments": result["arguments"],
-                "message": result["message"],
+                "action":
+                    result["action"],
+                "arguments":
+                    result["arguments"],
             }
 
             print(
-                f"\nAI: {result['message']}"
+                "\nAI:",
+                result["message"],
             )
 
             print(
-                "هل تريد تنفيذ العملية؟ (نعم / لا)"
+                "هل تريد تنفيذ العملية؟ "
+                "(نعم / لا)"
             )
 
         else:
 
             print(
-                f"\nAI: {result}"
+                "\nAI:",
+                result,
             )
 
     except Exception as error:
 
         pending_confirmation = None
 
-        print("\nحدث خطأ:")
-        print(error)
+        print(
+            "\nحدث خطأ:"
+        )
+
+        print(
+            str(error)
+        )
